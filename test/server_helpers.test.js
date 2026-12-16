@@ -1,12 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-process.env.VERCEL = "1";
 const {
   logServerError,
   readAdminKey,
   requireAdminForMutation,
   sendSafeError
-} = await import("../server.js");
+} = await import("../src/http.js");
 
 function createRes() {
   return {

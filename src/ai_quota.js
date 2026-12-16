@@ -8,7 +8,7 @@ const PER_DAY = 200;
 
 let localCounter = {};
 
-function nextCounter(previous, now) {
+export function nextCounter(previous, now) {
   const minute = Math.max(Math.floor(now / MINUTE_MS), previous.minute ?? 0);
   const day = Math.max(Math.floor(now / DAY_MS), previous.day ?? 0);
   const minuteCount = previous.minute === minute ? previous.minuteCount : 0;
@@ -24,11 +24,12 @@ export async function takeAiQuota({
   token = process.env.BLOB_READ_WRITE_TOKEN,
   distributed = Boolean(process.env.VERCEL),
   getBlob = get,
-  putBlob = put
+  putBlob = put,
+  clock = Date.now
 } = {}) {
   if (!token) {
     if (distributed) throw new Error("AI quota requires a private Blob store on Vercel.");
-    const { counter, retryAfter } = nextCounter(localCounter, Date.now());
+    const { counter, retryAfter } = nextCounter(localCounter, clock());
     if (counter) localCounter = counter;
     return retryAfter ?? 0;
   }
@@ -45,7 +46,7 @@ export async function takeAiQuota({
         throw new Error("AI quota data is invalid.");
       }
     }
-    const { counter, retryAfter } = nextCounter(previous, Date.now());
+    const { counter, retryAfter } = nextCounter(previous, clock());
     if (retryAfter) return retryAfter;
 
     try {

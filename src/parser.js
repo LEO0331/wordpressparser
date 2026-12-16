@@ -69,11 +69,11 @@ function pickUrl(raw) {
 
 function normalizeTaxonomy(taxonomyValue) {
   if (!taxonomyValue) return [];
-  if (Array.isArray(taxonomyValue)) return taxonomyValue.filter(x => typeof x === "string" || typeof x === "number" && Number.isFinite(x));
+  if (Array.isArray(taxonomyValue)) return taxonomyValue.filter(x => typeof x === "string" || typeof x === "number" && Number.isFinite(x)).slice(0, 1000);
   if (typeof taxonomyValue === "object") {
     return Object.values(taxonomyValue)
       .map((item) => item?.name ?? item?.slug ?? null)
-      .filter(x => typeof x === "string" && x.length > 0);
+      .filter(x => typeof x === "string" && x.length > 0).slice(0, 1000);
   }
   return [];
 }
@@ -102,7 +102,7 @@ function pickItemsCandidate(data) {
 }
 
 export function normalizeWordPressData(data) {
-  const rawItems = pickItemsCandidate(data);
+  const rawItems = pickItemsCandidate(data).slice(0, 10000);
   const normalized = [];
 
   for (const raw of rawItems) {

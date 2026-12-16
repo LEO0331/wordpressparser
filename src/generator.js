@@ -437,7 +437,7 @@ export async function buildProfileArtifacts(payload) {
   const analysis = analyzeCorpus(items, options);
   const modeRequested = options.mode === "ai" ? "ai" : "parser";
   const aiEnabled = Boolean(process.env.OPENAI_API_KEY);
-  let modeUsed = modeRequested === "ai" && aiEnabled ? "ai" : "parser";
+  let modeUsed = modeRequested === "ai" && aiEnabled && process.env.WP_AI_ENABLED !== "false" ? "ai" : "parser";
   let aiUsed = false;
   if (modeUsed === "ai") {
     try {

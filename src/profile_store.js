@@ -214,6 +214,7 @@ async function createLocal(slug, profileDir, payload) {
   const stagingDir = await fs.mkdtemp(path.join(PROFILE_ROOT, ".create-"));
   try {
     await saveLocal(stagingDir, payload);
+    await fs.writeFile(path.join(stagingDir, "revision.json"), json({ ...payload, slug, profileDir, revisionId: randomUUID(), normalizedItems: payload.normalizedItems ?? [], wikiMarkdown: payload.wikiMarkdown ?? "", knowledgeAnalysis: payload.knowledgeAnalysis ?? {}, personaAnalysis: payload.personaAnalysis ?? {} }), { flag: "wx" });
     try {
       await fs.rename(stagingDir, profileDir);
     } catch (error) {
@@ -457,11 +458,11 @@ export async function rollbackProfileStore(slugInput, version) {
     throw new Error("Legacy snapshot is incomplete; migrate or export it before rollback.");
   }
   const current = await readFullProfile(slug);
-  await saveProfile({ ...profile, slug }, { expectedRevision: current.revisionId });
+  await saveProfile({ ...profile, slug }, { expectedRevision: current.revisionId, preserveRawSource: false });
   return { restored: true, version: safeVersion };
 }
 
-export async function saveProfile(payload, { createOnly = false, expectedRevision } = {}) {
+export async function saveProfile(payload, { createOnly = false, expectedRevision, preserveRawSource = true } = {}) {
   const slug = toSlug(payload.slug);
   const useBlob = blobEnabled();
   const profileDir = useBlob ? `blob://profiles/${slug}` : path.join(PROFILE_ROOT, slug);
@@ -475,7 +476,7 @@ export async function saveProfile(payload, { createOnly = false, expectedRevisio
     const prior = existing ? await readBlobProfile(slug, stored) : null;
     if (expectedRevision !== undefined && prior?.revisionId !== expectedRevision) throw revisionConflict();
     if (prior) await writeSnapshot(slug, prior);
-    await saveBlob(slug, { ...payload, rawSource: payload.rawSource ?? prior?.rawSource }, stored);
+    await saveBlob(slug, { ...payload, rawSource: preserveRawSource ? payload.rawSource ?? prior?.rawSource : payload.rawSource }, stored);
   } else if (existing) {
     const lock = path.join(profileDir, ".write-lock");
     let handle;
@@ -487,7 +488,7 @@ export async function saveProfile(payload, { createOnly = false, expectedRevisio
       await writeSnapshot(slug, prior);
       await atomicWrite(path.join(profileDir, "revision.json"), json({
         ...payload, slug, profileDir, revisionId: randomUUID(),
-        rawSource: payload.rawSource ?? prior.rawSource,
+        rawSource: preserveRawSource ? payload.rawSource ?? prior.rawSource : payload.rawSource,
         normalizedItems: payload.normalizedItems ?? [], wikiMarkdown: payload.wikiMarkdown ?? "",
         knowledgeAnalysis: payload.knowledgeAnalysis ?? {}, personaAnalysis: payload.personaAnalysis ?? {}
       }));

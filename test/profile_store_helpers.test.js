@@ -206,3 +206,17 @@ test("failed Blob update preserves the entire prior revision", async (t) => {
   assert.equal((await readProfile(payload.slug)).knowledgeMarkdown, "k");
   assert.deepEqual(await readNormalizedItems(payload.slug), payload.normalizedItems);
 });
+
+test("competing Blob revisions cannot both publish against one ETag", async t => {
+  useMockBlob(t);
+  const { readFullProfile } = await import("../src/profile_store.js");
+  const payload = blobPayload("cas-test");
+  await saveProfile(payload);
+  const revision = (await readFullProfile(payload.slug)).revisionId;
+  const outcomes = await Promise.allSettled([
+    saveProfile({ ...payload, knowledgeMarkdown: "A" }, { expectedRevision: revision }),
+    saveProfile({ ...payload, knowledgeMarkdown: "B" }, { expectedRevision: revision })
+  ]);
+  assert.equal(outcomes.filter(x => x.status === "fulfilled").length, 1);
+  assert.equal(outcomes.filter(x => x.status === "rejected" && x.reason.code === "profile_revision_conflict").length, 1);
+});
