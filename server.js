@@ -12,6 +12,8 @@ import {
   listProfiles,
   listProfileVersions,
   readIdempotencyRecord,
+  reserveIdempotencyRecord,
+  readFullProfile,
   readNormalizedItems,
   readProfile,
   rollbackProfileStore,
@@ -23,7 +25,6 @@ import {
 const app = express();
 const port = Number(process.env.PORT || 3000);
 const ADMIN_API_KEY = String(process.env.ADMIN_API_KEY || "").trim();
-const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_REQUEST_DEPTH = 64;
 const API_VERSION = "2026-06-11";
 const __filename = fileURLToPath(import.meta.url);
@@ -168,10 +169,7 @@ function idempotencyRecordKey({ route, slug, key }) {
     .digest("hex");
 }
 
-function isFreshIdempotencyRecord(record) {
-  const createdAt = Date.parse(record?.createdAt || "");
-  return Number.isFinite(createdAt) && Date.now() - createdAt <= IDEMPOTENCY_TTL_MS;
-}
+
 
 function withIdempotency({ route, getSlug }, handler) {
   return async (req, res, next) => {
@@ -182,8 +180,13 @@ function withIdempotency({ route, getSlug }, handler) {
       const slug = toSlug(getSlug(req));
       const requestHash = hashValue({ body: req.body ?? null, params: req.params ?? null });
       const recordKey = idempotencyRecordKey({ route, slug, key });
-      const existing = await readIdempotencyRecord(recordKey).catch(() => null);
-      if (existing && isFreshIdempotencyRecord(existing)) {
+      let existing = await readIdempotencyRecord(recordKey);
+      if (!existing) {
+        const reserved = await reserveIdempotencyRecord(recordKey, { requestHash, state: "pending", createdAt: new Date().toISOString() });
+        if (!reserved) existing = await readIdempotencyRecord(recordKey);
+        if (!reserved && !existing) throw new Error("Idempotency reservation unavailable.");
+      }
+      if (existing) {
         if (existing.requestHash !== requestHash) {
           logServerError("idempotency", new Error(`Key collision on ${route}/${slug}`));
           return sendApiError(res, {
@@ -192,6 +195,9 @@ function withIdempotency({ route, getSlug }, handler) {
             code: "idempotency_key_reused_with_different_params",
             message: "Idempotency key reused with a different request."
           });
+        }
+        if (existing.state === "pending" || !Number.isInteger(existing.status)) {
+          return sendApiError(res, { status: 409, code: "idempotency_pending", message: "Request is in progress or requires reconciliation." });
         }
         return res.status(existing.status).json(existing.response);
       }
@@ -211,12 +217,13 @@ function withIdempotency({ route, getSlug }, handler) {
 
       await handler(req, proxyRes, next);
       if (response === undefined) return undefined;
-      if (status >= 400) return res.status(status).json(response);
+      if (status >= 500) return res.status(status).json(response);
 
       await writeIdempotencyRecord(recordKey, {
         route,
         slug,
         requestHash,
+        state: "completed",
         status,
         response,
         createdAt: new Date().toISOString()
@@ -541,14 +548,15 @@ app.post(
       const incomingItems = req.body?.items;
       const options = req.body?.options ?? {};
 
-      let baseItems = [];
-      try {
-        baseItems = await readNormalizedItems(slug);
-      } catch {
-        baseItems = [];
+      let prior;
+      try { prior = await readFullProfile(slug); }
+      catch (error) {
+        if (error.message === "Profile not found" && !incomingItems?.length) return sendApiError(res, {
+          status: 400, code: "missing_required_param", message: "No profile data to update.", param: "items"
+        });
+        throw error;
       }
-
-      const merged = [...baseItems, ...(Array.isArray(incomingItems) ? incomingItems : [])];
+      const merged = [...prior.normalizedItems, ...(Array.isArray(incomingItems) ? incomingItems : [])];
       if (!merged.length) {
         return sendApiError(res, {
           status: 400,
@@ -558,7 +566,6 @@ app.post(
         });
       }
 
-      const prior = await readProfile(slug);
       if (!(await allowPaidGeneration(options, res))) return;
       const artifacts = await buildProfileArtifacts({
         slug,
@@ -581,10 +588,11 @@ app.post(
         knowledgeAnalysis: artifacts.knowledgeAnalysis,
         personaAnalysis: artifacts.personaAnalysis,
         normalizedItems: merged
-      });
+      }, { expectedRevision: prior.revisionId });
 
       res.json({ ...artifacts, storage: saved });
     } catch (error) {
+      if (error.code === "profile_revision_conflict") return sendApiError(res, { status: 409, code: error.code, message: error.message });
       sendSafeError(res, {
         status: 500,
         message: "Failed to update profile.",
@@ -614,6 +622,7 @@ app.post(
       const result = await applyProfileCorrection(slug, scope, correction);
       res.json(result);
     } catch (error) {
+      if (error.code === "profile_revision_conflict") return sendApiError(res, { status: 409, code: error.code, message: error.message });
       sendSafeError(res, {
         status: 500,
         message: "Failed to apply correction.",
@@ -642,6 +651,7 @@ app.post(
       const result = await rollbackProfileStore(slug, version);
       res.json(result);
     } catch (error) {
+      if (error.code === "profile_revision_conflict") return sendApiError(res, { status: 409, code: error.code, message: error.message });
       sendSafeError(res, {
         status: 500,
         message: "Failed to rollback profile.",

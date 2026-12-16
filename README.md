@@ -133,7 +133,7 @@ Mutation idempotency:
 - Send `Idempotency-Key: <client-generated-key>` for safe retries.
 - Same key + same route/slug/body returns the cached response.
 - Same key + different body returns `409`.
-- Records are retained for 24 hours.
+- Keys are atomically reserved before mutation. Pending or uncertain requests fail closed with 409 and require operator reconciliation; completed keys replay the recorded outcome. Do not delete uncertain records or automatically retry with a different key. Legacy snapshots lacking corpus and analyses cannot be restored as complete revisions. New revisions are immutable on Blob and atomically replaced on local storage.
 
 ## Node utilities
 

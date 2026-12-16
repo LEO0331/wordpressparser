@@ -83,11 +83,12 @@ export function toSlug(input) {
     .slice(0, 60) || "author";
 }
 
-export async function writeBlob(pathname, content, { putImpl = blobDeps.putImpl, allowOverwrite = false } = {}) {
+export async function writeBlob(pathname, content, { putImpl = blobDeps.putImpl, allowOverwrite = false, ifMatch } = {}) {
   await putImpl(pathname, content, {
     access: "private",
     addRandomSuffix: false,
     allowOverwrite,
+    ...(ifMatch && { ifMatch }),
     token: blobToken()
   });
 }
@@ -125,13 +126,39 @@ function idempotencyLocalPath(recordKey) {
 }
 
 export async function readIdempotencyRecord(recordKey) {
-  if (blobEnabled()) {
-    const raw = await readBlob(idempotencyPath(recordKey));
-    return parseJson(raw, null);
+  try {
+    const raw = blobEnabled() ? await readBlob(idempotencyPath(recordKey))
+      : await fs.readFile(idempotencyLocalPath(recordKey), "utf8");
+    return JSON.parse(raw);
+  } catch (error) {
+    if (error.code === "ENOENT" || isBlobNotFoundError(error)) return null;
+    throw error;
   }
+}
 
-  const raw = await fs.readFile(idempotencyLocalPath(recordKey), "utf8");
-  return parseJson(raw, null);
+async function atomicWrite(target, content) {
+  const staged = target + "." + randomUUID() + ".tmp";
+  try {
+    await fs.writeFile(staged, content, { flag: "wx" });
+    await fs.rename(staged, target);
+  } finally {
+    await fs.rm(staged, { force: true });
+  }
+}
+
+export async function reserveIdempotencyRecord(recordKey, payload) {
+  try {
+    if (blobEnabled()) await writeBlob(idempotencyPath(recordKey), json(payload));
+    else {
+      const target = idempotencyLocalPath(recordKey);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, json(payload), { flag: "wx" });
+    }
+    return true;
+  } catch (error) {
+    if (error.code === "EEXIST" || await readIdempotencyRecord(recordKey)) return false;
+    throw error;
+  }
 }
 
 export async function writeIdempotencyRecord(recordKey, payload) {
@@ -139,10 +166,9 @@ export async function writeIdempotencyRecord(recordKey, payload) {
     await writeBlob(idempotencyPath(recordKey), json(payload), { allowOverwrite: true });
     return;
   }
-
   const target = idempotencyLocalPath(recordKey);
   await fs.mkdir(path.dirname(target), { recursive: true });
-  await fs.writeFile(target, json(payload), "utf8");
+  await atomicWrite(target, json(payload));
 }
 
 function profilePath(slug, file) {
@@ -196,24 +222,27 @@ async function createLocal(slug, profileDir, payload) {
 }
 
 async function readBlobMeta(slug) {
-  let raw;
-  try {
-    raw = await readBlob(profilePath(slug, "meta.json"));
-  } catch (error) {
-    if (isBlobNotFoundError(error)) return null;
-    throw error;
-  }
-  const storedMeta = parseJson(raw, {}) ?? {};
+  const result = await blobDeps.getImpl(profilePath(slug, "meta.json"), {
+    access: "private", useCache: false, token: blobToken()
+  });
+  if (!result) return null;
+  if (result.statusCode !== 200 || !result.stream) throw new Error("Profile metadata unavailable.");
+  const storedMeta = JSON.parse(await new Response(result.stream).text());
   const id = storedMeta?.artifactSetId;
+  const etag = result.blob?.etag;
   if (typeof id === "string" && /^[a-f0-9-]{36}$/.test(id)) {
-    return { meta: storedMeta.meta ?? {}, prefix: profilePath(slug, `artifacts/${id}/`), id };
+    return { meta: storedMeta.meta, prefix: profilePath(slug, `artifacts/${id}/`), id, etag };
   }
-  return { meta: storedMeta, prefix: profilePath(slug, ""), id: null };
+  return { meta: storedMeta, prefix: profilePath(slug, ""), id: null, etag };
+}
+
+function revisionConflict() {
+  return Object.assign(new Error("Profile revision changed; reload and retry."), { code: "profile_revision_conflict" });
 }
 
 async function saveBlob(slug, payload, existing) {
-  const id = existing ? existing.id : randomUUID();
-  const prefix = existing ? existing.prefix : profilePath(slug, `artifacts/${id}/`);
+  const id = randomUUID();
+  const prefix = profilePath(slug, `artifacts/${id}/`);
   const artifacts = [
     ["knowledge.md", payload.knowledgeMarkdown],
     ["persona.md", payload.personaMarkdown],
@@ -223,32 +252,31 @@ async function saveBlob(slug, payload, existing) {
     ["analysis/persona.analysis.json", json(payload.personaAnalysis)],
     ["raw/normalized.json", json(payload.normalizedItems ?? [])]
   ];
-  if (payload.rawSource !== undefined) {
-    artifacts.push(["raw/source.json", json(payload.rawSource)]);
-  }
-  const options = { allowOverwrite: Boolean(existing) };
+  if (payload.rawSource !== undefined) artifacts.push(["raw/source.json", json(payload.rawSource)]);
+  if (existing && !existing.etag) throw new Error("Conditional profile update requires an ETag.");
   const uploads = await Promise.allSettled(artifacts.map(([file, content]) =>
-    writeBlob(prefix + file, content, options)
+    writeBlob(prefix + file, content)
   ));
   const failure = uploads.find((result) => result.status === "rejected");
   if (failure) {
-    if (!existing) await deleteStagedBlobs(prefix, artifacts);
+    await deleteStagedBlobs(prefix, artifacts);
     throw failure.reason;
   }
-
-  // Publish complete new profiles by claiming the canonical metadata path without overwrite.
-  const meta = id ? { artifactSetId: id, meta: payload.meta } : payload.meta;
   try {
-    await writeBlob(profilePath(slug, "meta.json"), json(meta), options);
+    await writeBlob(profilePath(slug, "meta.json"), json({ artifactSetId: id, meta: payload.meta }), {
+      allowOverwrite: Boolean(existing), ifMatch: existing?.etag
+    });
   } catch (error) {
-    if (existing) throw error;
     const published = await readBlobMeta(slug);
     if (published?.id === id) return;
-    if (published) {
-      await deleteStagedBlobs(prefix, artifacts);
-      throw profileConflict(slug);
+    if (published && published.etag !== existing?.etag) {
+      // Do not delete a candidate after an uncertain commit: a later writer may already reference it.
+      if (!existing) {
+        await deleteStagedBlobs(prefix, artifacts);
+        throw profileConflict(slug);
+      }
+      throw revisionConflict();
     }
-    // If the publication outcome is uncertain, keep staged data available to it.
     throw error;
   }
 }
@@ -260,82 +288,64 @@ async function deleteStagedBlobs(prefix, artifacts) {
 async function readLocal(slug) {
   const profileDir = path.join(PROFILE_ROOT, slug);
   if (!(await exists(profileDir))) throw new Error("Profile not found");
-
-  const [meta, knowledgeMarkdown, personaMarkdown, skillMarkdown, wikiRaw, legacyRagRaw] = await Promise.all([
+  const revision = await readTextIfExists(path.join(profileDir, "revision.json"));
+  if (revision !== null) return JSON.parse(revision);
+  const [meta, knowledgeMarkdown, personaMarkdown, skillMarkdown, wikiRaw, legacyRagRaw,
+    normalized, knowledge, persona, raw] = await Promise.all([
     fs.readFile(path.join(profileDir, "meta.json"), "utf8"),
     fs.readFile(path.join(profileDir, "knowledge.md"), "utf8"),
     fs.readFile(path.join(profileDir, "persona.md"), "utf8"),
     fs.readFile(path.join(profileDir, "skill.md"), "utf8"),
     readTextIfExists(path.join(profileDir, "wiki.md")),
-    readTextIfExists(path.join(profileDir, "rag.json"))
+    readTextIfExists(path.join(profileDir, "rag.json")),
+    readTextIfExists(path.join(profileDir, "raw/normalized.json")),
+    readTextIfExists(path.join(profileDir, "analysis/knowledge.analysis.json")),
+    readTextIfExists(path.join(profileDir, "analysis/persona.analysis.json")),
+    readTextIfExists(path.join(profileDir, "raw/source.json"))
   ]);
-
-  const wikiMarkdown =
-    wikiRaw ??
-    (legacyRagRaw ? legacyRagToWikiMarkdown(parseJson(legacyRagRaw, []), slug) : "");
-
-  return {
-    slug,
-    profileDir,
-    meta: parseJson(meta, {}),
-    knowledgeMarkdown,
-    personaMarkdown,
-    skillMarkdown,
-    wikiMarkdown
-  };
+  return { slug, profileDir, revisionId: null, meta: JSON.parse(meta),
+    knowledgeMarkdown, personaMarkdown, skillMarkdown,
+    wikiMarkdown: wikiRaw ?? (legacyRagRaw ? legacyRagToWikiMarkdown(JSON.parse(legacyRagRaw), slug) : ""),
+    normalizedItems: normalized === null ? [] : JSON.parse(normalized),
+    knowledgeAnalysis: knowledge === null ? {} : JSON.parse(knowledge),
+    personaAnalysis: persona === null ? {} : JSON.parse(persona),
+    rawSource: raw === null ? undefined : JSON.parse(raw) };
 }
 
-async function readBlobProfile(slug) {
-  const stored = await readBlobMeta(slug);
+async function readBlobProfile(slug, stored = null) {
+  stored ??= await readBlobMeta(slug);
   if (!stored) throw new Error("Profile not found");
   const { meta, prefix } = stored;
-  const [knowledgeMarkdown, personaMarkdown, skillMarkdown] = await Promise.all([
-    readBlob(prefix + "knowledge.md"),
-    readBlob(prefix + "persona.md"),
-    readBlob(prefix + "skill.md")
-  ]);
-
-  let wikiMarkdown = "";
-  try {
-    wikiMarkdown = await readBlob(prefix + "wiki.md");
-  } catch (error) {
-    if (!isBlobNotFoundError(error)) throw error;
-    try {
-      const legacyRagRaw = await readBlob(prefix + "rag.json");
-      wikiMarkdown = legacyRagToWikiMarkdown(parseJson(legacyRagRaw, []), slug);
-    } catch (legacyError) {
-      if (!isBlobNotFoundError(legacyError)) throw legacyError;
-      wikiMarkdown = "";
-    }
-  }
-
-  return {
-    slug,
-    profileDir: `blob://profiles/${slug}`,
-    meta,
-    knowledgeMarkdown,
-    personaMarkdown,
-    skillMarkdown,
-    wikiMarkdown
+  const required = (file) => readBlob(prefix + file);
+  const optional = async (file) => {
+    try { return await required(file); }
+    catch (error) { if (isBlobNotFoundError(error)) return null; throw error; }
   };
+  const [knowledgeMarkdown, personaMarkdown, skillMarkdown, wiki, rag, normalized, knowledge, persona, raw] =
+    await Promise.all([required("knowledge.md"), required("persona.md"), required("skill.md"),
+      optional("wiki.md"), optional("rag.json"), optional("raw/normalized.json"),
+      optional("analysis/knowledge.analysis.json"), optional("analysis/persona.analysis.json"), optional("raw/source.json")]);
+  return { slug, profileDir: `blob://profiles/${slug}`, revisionId: stored.etag ?? stored.id,
+    meta, knowledgeMarkdown, personaMarkdown, skillMarkdown,
+    wikiMarkdown: wiki ?? (rag ? legacyRagToWikiMarkdown(JSON.parse(rag), slug) : ""),
+    normalizedItems: normalized === null ? [] : JSON.parse(normalized),
+    knowledgeAnalysis: knowledge === null ? {} : JSON.parse(knowledge),
+    personaAnalysis: persona === null ? {} : JSON.parse(persona),
+    rawSource: raw === null ? undefined : JSON.parse(raw) };
 }
 
-export async function readProfile(slugInput) {
+export async function readFullProfile(slugInput) {
   const slug = toSlug(slugInput);
   return blobEnabled() ? readBlobProfile(slug) : readLocal(slug);
 }
 
+export async function readProfile(slugInput) {
+  const { normalizedItems, knowledgeAnalysis, personaAnalysis, rawSource, ...publicProfile } = await readFullProfile(slugInput);
+  return publicProfile;
+}
+
 export async function readNormalizedItems(slugInput) {
-  const slug = toSlug(slugInput);
-  if (blobEnabled()) {
-    const stored = await readBlobMeta(slug);
-    if (!stored) throw new Error("Profile not found");
-    const raw = await readBlob(stored.prefix + "raw/normalized.json");
-    return parseJson(raw, []);
-  }
-  const file = path.join(PROFILE_ROOT, slug, "raw", "normalized.json");
-  const raw = await fs.readFile(file, "utf8");
-  return parseJson(raw, []);
+  return (await readFullProfile(slugInput)).normalizedItems;
 }
 
 export async function listProfiles() {
@@ -366,7 +376,7 @@ export async function listProfiles() {
   for (const slug of slugs) {
     const metaPath = path.join(PROFILE_ROOT, slug, "meta.json");
     if (!(await exists(metaPath))) continue;
-    const meta = parseJson(await fs.readFile(metaPath, "utf8"), {});
+    const { meta } = await readLocal(slug);
     results.push({
       slug,
       name: meta.name,
@@ -380,11 +390,16 @@ export async function listProfiles() {
 
 export async function backupProfileStore(slugInput) {
   const slug = toSlug(slugInput);
-  const profile = await readProfile(slug);
+  const profile = await readFullProfile(slug);
+  return writeSnapshot(slug, profile);
+}
+
+async function writeSnapshot(slug, profile) {
   const versionId = `${toVersionId()}.json`;
   const snapshot = {
     slug,
     createdAt: new Date().toISOString(),
+    schemaVersion: 2,
     profile
   };
 
@@ -433,48 +448,59 @@ export async function rollbackProfileStore(slugInput, version) {
   if (!snapshot?.profile) throw new Error("Invalid snapshot");
 
   const profile = snapshot.profile;
-  await saveProfile({
-    slug,
-    meta: profile.meta,
-    knowledgeMarkdown: profile.knowledgeMarkdown,
-    personaMarkdown: profile.personaMarkdown,
-    skillMarkdown: profile.skillMarkdown,
-    wikiMarkdown: profile.wikiMarkdown ?? legacyRagToWikiMarkdown(profile.rag, slug),
-    knowledgeAnalysis: {},
-    personaAnalysis: {},
-    normalizedItems: await readNormalizedItems(slug).catch(() => [])
-  });
+  if (snapshot.schemaVersion !== 2 || snapshot.slug !== slug ||
+      !Array.isArray(profile.normalizedItems) || !profile.knowledgeAnalysis || !profile.personaAnalysis) {
+    throw new Error("Legacy snapshot is incomplete; migrate or export it before rollback.");
+  }
+  const current = await readFullProfile(slug);
+  await saveProfile({ ...profile, slug }, { expectedRevision: current.revisionId });
   return { restored: true, version: safeVersion };
 }
 
-export async function saveProfile(payload, { createOnly = false } = {}) {
+export async function saveProfile(payload, { createOnly = false, expectedRevision } = {}) {
   const slug = toSlug(payload.slug);
   const useBlob = blobEnabled();
   const profileDir = useBlob ? `blob://profiles/${slug}` : path.join(PROFILE_ROOT, slug);
-  const existing = useBlob ? await readBlobMeta(slug) : await exists(profileDir);
+  if (!["knowledgeMarkdown", "personaMarkdown", "skillMarkdown"].every((key) => typeof payload[key] === "string"))
+    throw new Error("Missing required profile artifact.");
+  const stored = useBlob ? await readBlobMeta(slug) : null;
+  const existing = useBlob ? Boolean(stored) : await exists(profileDir);
   if (existing && createOnly) throw profileConflict(slug);
-  if (existing) await backupProfileStore(slug);
-
+  if (!existing && expectedRevision !== undefined) throw revisionConflict();
   if (useBlob) {
-    await saveBlob(slug, payload, existing);
+    const prior = existing ? await readBlobProfile(slug, stored) : null;
+    if (expectedRevision !== undefined && prior?.revisionId !== expectedRevision) throw revisionConflict();
+    if (prior) await writeSnapshot(slug, prior);
+    await saveBlob(slug, { ...payload, rawSource: payload.rawSource ?? prior?.rawSource }, stored);
   } else if (existing) {
-    await saveLocal(profileDir, payload);
+    const lock = path.join(profileDir, ".write-lock");
+    let handle;
+    try { handle = await fs.open(lock, "wx"); }
+    catch (error) { if (error.code === "EEXIST") throw revisionConflict(); throw error; }
+    try {
+      const prior = await readLocal(slug);
+      if (expectedRevision !== undefined && prior.revisionId !== expectedRevision) throw revisionConflict();
+      await writeSnapshot(slug, prior);
+      await atomicWrite(path.join(profileDir, "revision.json"), json({
+        ...payload, slug, profileDir, revisionId: randomUUID(),
+        rawSource: payload.rawSource ?? prior.rawSource,
+        normalizedItems: payload.normalizedItems ?? [], wikiMarkdown: payload.wikiMarkdown ?? "",
+        knowledgeAnalysis: payload.knowledgeAnalysis ?? {}, personaAnalysis: payload.personaAnalysis ?? {}
+      }));
+    } finally {
+      await handle.close();
+      await fs.rm(lock, { force: true });
+    }
   } else {
     await createLocal(slug, profileDir, payload);
   }
-
-  return {
-    slug,
-    profileDir,
-    alreadyExists: Boolean(existing),
-    storage: useBlob ? "blob" : "filesystem"
-  };
+  return { slug, profileDir, alreadyExists: existing, storage: useBlob ? "blob" : "filesystem" };
 }
 
 export async function applyProfileCorrection(slugInput, scope, correction) {
   const slug = toSlug(slugInput);
-  const profile = await readProfile(slug);
-  await backupProfileStore(slug);
+  if (!["knowledge", "persona"].includes(scope)) throw new Error("Invalid correction scope.");
+  const profile = await readFullProfile(slug);
 
   const now = new Date().toISOString();
   const appendText = `\n\n## Correction Log\n- ${now}: ${correction}\n`;
@@ -508,10 +534,11 @@ export async function applyProfileCorrection(slugInput, scope, correction) {
     personaMarkdown,
     skillMarkdown,
     wikiMarkdown: profile.wikiMarkdown ?? legacyRagToWikiMarkdown(profile.rag, slug),
-    knowledgeAnalysis: {},
-    personaAnalysis: {},
-    normalizedItems: await readNormalizedItems(slug).catch(() => [])
-  });
+    knowledgeAnalysis: profile.knowledgeAnalysis,
+    personaAnalysis: profile.personaAnalysis,
+    normalizedItems: profile.normalizedItems,
+    rawSource: profile.rawSource
+  }, { expectedRevision: profile.revisionId });
 
   return {
     slug,

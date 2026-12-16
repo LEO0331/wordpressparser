@@ -26,17 +26,20 @@ function useMockBlob(t) {
   const oldToken = process.env.BLOB_READ_WRITE_TOKEN;
   process.env.BLOB_READ_WRITE_TOKEN = "test-token";
   const store = new Map();
+  const revisions = new Map();
   const deps = {
     putImpl: async (pathname, content, options) => {
       assert.equal(options.access, "private");
       assert.equal(options.token, "test-token");
       if (store.has(pathname) && !options.allowOverwrite) throw new Error("Blob already exists");
+      if (options.ifMatch && options.ifMatch !== revisions.get(pathname)) throw new Error("Conditional write conflict");
       store.set(pathname, String(content));
+      revisions.set(pathname, String(Number(revisions.get(pathname) || 0) + 1));
     },
     getImpl: async (pathname, options) => {
       assert.equal(options.access, "private");
       assert.equal(options.token, "test-token");
-      return store.has(pathname) ? { statusCode: 200, stream: new Response(store.get(pathname)).body } : null;
+      return store.has(pathname) ? { statusCode: 200, blob: { etag: revisions.get(pathname) || "legacy" }, stream: new Response(store.get(pathname)).body } : null;
     },
     listImpl: async ({ prefix, token }) => {
       assert.equal(token, "test-token");
@@ -131,10 +134,11 @@ test("private Blob profile lifecycle preserves store data through updates and ro
 
   const versionId = await backupProfileStore(slug);
   assert.deepEqual(await listProfileVersions(slug), [versionId]);
-  await saveProfile({ ...payload, knowledgeMarkdown: "new", rawSource: undefined });
+  await saveProfile({ ...payload, knowledgeMarkdown: "new", normalizedItems: [{ title: "new" }], rawSource: undefined });
   assert.equal((await readProfile(slug)).knowledgeMarkdown, "new");
   assert.equal((await rollbackProfileStore(slug, versionId)).restored, true);
   assert.equal((await readProfile(slug)).knowledgeMarkdown, "k");
+  assert.deepEqual(await readNormalizedItems(slug), payload.normalizedItems);
   assert.equal([...store.entries()].find(([pathname]) => pathname.endsWith("raw/source.json"))[1], json(payload.rawSource));
 
   await writeIdempotencyRecord("cache-key", { response: "old" });
@@ -187,4 +191,18 @@ test("failed Blob create leaves the slug available to retry", async (t) => {
   setBlobDepsForTest(deps);
   await saveProfile(payload, { createOnly: true });
   assert.equal((await readProfile(payload.slug)).skillMarkdown, "s");
+});
+
+
+test("failed Blob update preserves the entire prior revision", async (t) => {
+  const { deps } = useMockBlob(t);
+  const payload = blobPayload("atomic-update");
+  await saveProfile(payload);
+  setBlobDepsForTest({ ...deps, putImpl: async (pathname, content, options) => {
+    if (pathname.endsWith("/skill.md")) throw new Error("injected write failure");
+    return deps.putImpl(pathname, content, options);
+  } });
+  await assert.rejects(saveProfile({ ...payload, knowledgeMarkdown: "new" }), /injected write failure/);
+  assert.equal((await readProfile(payload.slug)).knowledgeMarkdown, "k");
+  assert.deepEqual(await readNormalizedItems(payload.slug), payload.normalizedItems);
 });
