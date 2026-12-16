@@ -59,3 +59,17 @@ test("quota never exceeds caps even under deterministic clock rollback", () => {
     } else assert.ok(result.retryAfter > 0);
   }
 });
+
+// Hit the exact cap deterministically, independently of the random walk.
+test("quota rejects the thirteenth request in the same minute", () => {
+  let counter = {};
+  const now = 86400000;
+  for (let i = 0; i < 12; i++) {
+    const result = nextCounter(counter, now);
+    assert.ok(result.counter);
+    counter = result.counter;
+  }
+  const denied = nextCounter(counter, now);
+  assert.equal(denied.counter, undefined);
+  assert.ok(denied.retryAfter > 0);
+});
