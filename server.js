@@ -2,6 +2,7 @@ import express from "express";
 import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isCorpus, isGenerationOptions } from "./src/contracts.js";
 import { normalizeWordPressData } from "./src/parser.js";
 import { analyzeCorpus, buildProfileArtifacts, generateArtifacts } from "./src/generator.js";
 import { takeAiQuota } from "./src/ai_quota.js";
@@ -64,6 +65,14 @@ export function sendSafeError(res, {
     logServerError(context, error);
   }
   return sendApiError(res, { status, message, type, code: code || context, param });
+}
+
+function validateGeneration(res, items, options) {
+  if (!isCorpus(items) || !isGenerationOptions(options)) {
+    sendApiError(res, { status: 400, code: "invalid_generation_input", message: "Invalid corpus items or generation options." });
+    return false;
+  }
+  return true;
 }
 
 function errorTypeForStatus(status) {
@@ -380,6 +389,7 @@ app.post("/api/analyze", (req, res) => {
         param: "items"
       });
     }
+    if (!validateGeneration(res, items, options)) return;
     const result = analyzeCorpus(items, options);
     res.json(result);
   } catch (error) {
@@ -407,6 +417,8 @@ app.post("/api/build", async (req, res) => {
         param: "items"
       });
     }
+
+    if (!validateGeneration(res, items, options)) return;
 
     if (!(await allowPaidGeneration(options, res))) return;
     const artifacts = await buildProfileArtifacts({
@@ -445,6 +457,8 @@ app.post(
           param: "items"
         });
       }
+
+      if (!validateGeneration(res, items, options)) return;
 
       if (!(await allowPaidGeneration(options, res))) return;
       const artifacts = await buildProfileArtifacts({
@@ -546,6 +560,7 @@ app.post(
     try {
       const slug = toSlug(req.params.slug);
       const incomingItems = req.body?.items;
+      if (incomingItems !== undefined && !isCorpus(incomingItems)) return sendApiError(res, { status: 400, code: "invalid_generation_input", message: "Invalid corpus items.", param: "items" });
       const options = req.body?.options ?? {};
 
       let prior;
@@ -565,6 +580,8 @@ app.post(
           param: "items"
         });
       }
+
+      if (!validateGeneration(res, merged, options)) return;
 
       if (!(await allowPaidGeneration(options, res))) return;
       const artifacts = await buildProfileArtifacts({
@@ -611,6 +628,7 @@ app.post(
       const slug = toSlug(req.params.slug);
       const correction = String(req.body?.correction || "").trim();
       const scope = String(req.body?.scope || "persona");
+      if (!["knowledge", "persona"].includes(scope)) return sendApiError(res, { status: 400, code: "invalid_correction_scope", message: "Invalid correction scope.", param: "scope" });
       if (!correction) {
         return sendApiError(res, {
           status: 400,
@@ -674,6 +692,7 @@ app.post("/api/generate", async (req, res) => {
         param: "items"
       });
     }
+    if (!validateGeneration(res, items, options)) return;
     if (!(await allowPaidGeneration(options, res))) return;
     const artifacts = await generateArtifacts(items, options);
     res.json(artifacts);

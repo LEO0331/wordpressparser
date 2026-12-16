@@ -1,4 +1,4 @@
-import { XMLParser } from "fast-xml-parser";
+import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { buildZipBuffer } from "./zip_writer.js";
 
 const XML_OPTIONS = {
@@ -235,7 +235,9 @@ function normalizeWxrItem(item) {
 export function parseWordPressXml(xmlText) {
   let parsed;
   try {
-    parsed = new XMLParser(XML_OPTIONS).parse(String(xmlText));
+    const source = String(xmlText);
+    if (/<!DOCTYPE|<!ENTITY/i.test(source) || XMLValidator.validate(source) !== true) throw new Error("Invalid XML");
+    parsed = new XMLParser(XML_OPTIONS).parse(source);
   } catch {
     throw createCodedError("The uploaded file is not valid WordPress XML.", "invalid_xml");
   }
@@ -271,6 +273,7 @@ export function convertWordPressXmlToObsidian(xmlText) {
   const files = [];
   const warnings = [];
   let skippedCount = 0;
+  const names = new Set();
 
   for (let i = 0; i < normalized.length; i += 1) {
     const item = normalized[i];
@@ -290,8 +293,12 @@ export function convertWordPressXmlToObsidian(xmlText) {
     if (!item.date) {
       warnings.push(`'${item.title}' missing date metadata.`);
     }
+    const base = buildMarkdownFilename(item, i).slice(0, -3).slice(0, 180);
+    let name = base + ".md";
+    for (let suffix = 2; names.has(name.toLowerCase()); suffix++) name = base + "-" + suffix + ".md";
+    names.add(name.toLowerCase());
     files.push({
-      name: buildMarkdownFilename(item, i),
+      name,
       content: buildObsidianMarkdown(item)
     });
   }

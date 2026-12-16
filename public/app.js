@@ -1,5 +1,6 @@
 const state = {
   sourceMode: "json",
+  busy: false,
   items: [],
   parsedRawSource: null,
   xmlZipBlob: null,
@@ -56,6 +57,8 @@ function setStatus(message, options = {}) {
 }
 
 function switchSource(mode) {
+  if (state.busy) return;
+  if (state.sourceMode !== mode) resetSource();
   state.sourceMode = mode;
   const isJson = mode === "json";
   const isUrl = mode === "url";
@@ -210,7 +213,16 @@ async function convertFromXml() {
   return { blob, metadata, filename: file.name };
 }
 
+function resetSource() {
+  state.items = []; state.parsedRawSource = null; state.skillMarkdown = ""; state.wikiMarkdown = "";
+  resetXmlConversionState();
+  el.generateBtn.disabled = true; el.saveBtn.disabled = true;
+  el.downloadSkillBtn.disabled = true; el.downloadWikiBtn.disabled = true;
+  switchOutputTab("skill");
+}
+
 async function handleParse() {
+  resetSource();
   try {
     if (state.sourceMode === "xml") {
       resetXmlConversionState();
@@ -329,9 +341,15 @@ async function handleSave() {
 el.sourceJsonBtn.addEventListener("click", () => switchSource("json"));
 el.sourceUrlBtn.addEventListener("click", () => switchSource("url"));
 el.sourceXmlBtn.addEventListener("click", () => switchSource("xml"));
-el.parseBtn.addEventListener("click", handleParse);
-el.generateBtn.addEventListener("click", handleGenerate);
-el.saveBtn.addEventListener("click", handleSave);
+async function exclusive(operation) {
+  if (state.busy) return;
+  state.busy = true;
+  el.parseBtn.disabled = true;
+  try { await operation(); } finally { state.busy = false; el.parseBtn.disabled = false; }
+}
+el.parseBtn.addEventListener("click", () => exclusive(handleParse));
+el.generateBtn.addEventListener("click", () => exclusive(handleGenerate));
+el.saveBtn.addEventListener("click", () => exclusive(handleSave));
 el.tabSkill.addEventListener("click", () => switchOutputTab("skill"));
 el.tabWiki.addEventListener("click", () => switchOutputTab("wiki"));
 el.downloadSkillBtn.addEventListener("click", () => {

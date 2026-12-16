@@ -302,7 +302,7 @@ test("/api/generate validates and returns markdown artifacts", async () => {
   assert.ok(String(res.body.skillMarkdown || "").includes("## PART A"));
 });
 
-test("/api/build and /api/generate return safe 500 errors on malformed payload", async () => {
+test("/api/build and /api/generate reject malformed payload with 400", async () => {
   const malformed = {
     items: [
       {
@@ -319,13 +319,13 @@ test("/api/build and /api/generate return safe 500 errors on malformed payload",
 
   const buildRes = createRes();
   await invokeRoute(app, "post", "/api/build", { body: malformed }, buildRes);
-  assert.equal(buildRes.statusCode, 500);
-  assert.equal(buildRes.body.error, "Failed to build profile artifacts.");
+  assert.equal(buildRes.statusCode, 400);
+  assert.equal(buildRes.body.error_details.code, "invalid_generation_input");
 
   const genRes = createRes();
   await invokeRoute(app, "post", "/api/generate", { body: malformed }, genRes);
-  assert.equal(genRes.statusCode, 500);
-  assert.equal(genRes.body.error, "Failed to generate artifacts.");
+  assert.equal(genRes.statusCode, 400);
+  assert.equal(genRes.body.error_details.code, "invalid_generation_input");
 });
 
 test("/api/profiles/save -> list -> read flow works", async () => {
@@ -544,7 +544,7 @@ test("profile correction idempotency prevents duplicate correction logs", async 
   assert.equal(readRes.statusCode, 200);
   assert.equal(readRes.body.meta.corrections_count, 1);
   assert.equal(readRes.body.personaMarkdown.match(/be concise/g)?.length, 1);
-  assert.equal(readRes.body.versions.length, 2);
+  assert.equal(readRes.body.versions.length, 1);
 
   await fs.rm(testProfileDir, { recursive: true, force: true });
 });

@@ -13,6 +13,9 @@ export function buildSkillMarkdown({
   knowledgeMarkdown,
   personaMarkdown
 }) {
+  slug = String(slug).toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 60) || "author";
+  name = String(name).replace(/[\r\n]+/g, " ");
+  primaryTopics = primaryTopics?.map(topic => String(topic).replace(/[\r\n]+/g, " "));
   const isZh = language === "zh-TW";
   const description = compact(descriptionParts).join(", ");
   const identityParts = compact([
@@ -58,7 +61,7 @@ export function buildSkillMarkdown({
 
   return `---
 name: knowledge-${slug}
-description: "${description || name}"
+description: ${JSON.stringify(description || name)}
 user-invocable: true
 ---
 

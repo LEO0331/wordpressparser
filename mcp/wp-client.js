@@ -203,10 +203,10 @@ export class WordPressClient {
     const { version, warning } = await this.resolveVersion();
 
     const requestedStatus = parsed.status;
-    const finalStatus = requestedStatus === "publish" ? "draft" : requestedStatus;
+    const finalStatus = "draft";
     const extraWarning =
-      requestedStatus === "publish"
-        ? "Frontmatter status 'publish' is not allowed in draft creation and was changed to 'draft'."
+      requestedStatus !== "draft"
+        ? "Non-draft frontmatter status is not allowed in draft creation and was changed to 'draft'."
         : null;
 
     const created = await this.request(this.getPostsPath(version), {

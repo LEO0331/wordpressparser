@@ -25,7 +25,7 @@ function decodeEntities(input) {
 }
 
 export function stripHtml(input = "") {
-  if (!input) return "";
+  if (typeof input !== "string" || !input) return "";
   const withoutScripts = input
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<style[\s\S]*?<\/style>/gi, " ");
@@ -69,11 +69,11 @@ function pickUrl(raw) {
 
 function normalizeTaxonomy(taxonomyValue) {
   if (!taxonomyValue) return [];
-  if (Array.isArray(taxonomyValue)) return taxonomyValue;
+  if (Array.isArray(taxonomyValue)) return taxonomyValue.filter(x => typeof x === "string" || typeof x === "number" && Number.isFinite(x));
   if (typeof taxonomyValue === "object") {
     return Object.values(taxonomyValue)
       .map((item) => item?.name ?? item?.slug ?? null)
-      .filter(Boolean);
+      .filter(x => typeof x === "string" && x.length > 0);
   }
   return [];
 }
@@ -110,10 +110,10 @@ export function normalizeWordPressData(data) {
     if (!content) continue;
 
     normalized.push({
-      title: stripHtml(pickTitle(raw)),
+      title: stripHtml(pickTitle(raw)) || "Untitled",
       content,
-      date: pickDate(raw),
-      url: pickUrl(raw),
+      date: typeof pickDate(raw) === "string" && Number.isFinite(Date.parse(pickDate(raw))) ? pickDate(raw) : null,
+      url: typeof pickUrl(raw) === "string" ? pickUrl(raw) : null,
       categories: normalizeTaxonomy(raw?.categories ?? raw?.category),
       tags: normalizeTaxonomy(raw?.tags)
     });
