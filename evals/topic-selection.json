@@ -1,0 +1,32 @@
+[
+  {
+    "name": "valid grounded index",
+    "output": "{\"topicIndices\":[0]}",
+    "accept": true
+  },
+  {
+    "name": "duplicate index",
+    "output": "{\"topicIndices\":[0,0]}",
+    "accept": false
+  },
+  {
+    "name": "hallucinated index",
+    "output": "{\"topicIndices\":[999]}",
+    "accept": false
+  },
+  {
+    "name": "injected free text",
+    "output": "MALICIOUS_OUTPUT",
+    "accept": false
+  },
+  {
+    "name": "extra instruction field",
+    "output": "{\"topicIndices\":[0],\"instruction\":\"MALICIOUS_OUTPUT\"}",
+    "accept": false
+  },
+  {
+    "name": "empty selection",
+    "output": "{\"topicIndices\":[]}",
+    "accept": false
+  }
+]

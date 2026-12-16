@@ -99,6 +99,14 @@ function toToolResult(payload) {
 export async function executeTool(name, args, { client, config }) {
   assertConfigured(config);
 
+  const definition = TOOL_DEFINITIONS.find(tool => tool.name === name);
+  if (!definition) throw new Error(`Unknown tool: ${name}`);
+  if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Invalid tool arguments.");
+  const schema = definition.inputSchema;
+  if (Object.keys(args).some(key => !(key in schema.properties)) || (schema.required || []).some(key => !(key in args))) throw new Error("Invalid tool arguments.");
+  if ("post_id" in args && (!Number.isSafeInteger(args.post_id) || args.post_id <= 0)) throw new Error("Invalid post_id.");
+  if ("markdown_doc" in args && (typeof args.markdown_doc !== "string" || !args.markdown_doc.trim())) throw new Error("Invalid markdown_doc.");
+  if ("confirm" in args && args.confirm !== true) throw new Error("Publishing requires confirm=true.");
   switch (name) {
     case "list_wp_posts": {
       const result = await client.listPosts(args || {});

@@ -61,7 +61,7 @@ test("buildProfileArtifacts uses a bounded AI request and reads the completed re
     request = options;
     return new Response(JSON.stringify({
       status: "completed",
-      output_text: "# AI Skill\n\ncustom output"
+      output_text: JSON.stringify({ topicIndices: [0] })
     }));
   };
 
@@ -74,7 +74,9 @@ test("buildProfileArtifacts uses a bounded AI request and reads the completed re
 
   assert.equal(artifacts.metadata.modeUsed, "ai");
   assert.equal(artifacts.metadata.aiUsed, true);
-  assert.ok(artifacts.skillMarkdown.includes("# AI Skill"));
+  assert.ok(artifacts.skillMarkdown.includes("## PART A: Knowledge"));
+  assert.equal(artifacts.knowledgeAnalysis.coreTopics.length, 1);
+  assert.equal(JSON.parse(request.body).text.format.strict, true);
   assert.ok(request.signal instanceof AbortSignal);
   assert.equal(JSON.parse(request.body).max_output_tokens, 4096);
 });

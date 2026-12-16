@@ -119,6 +119,7 @@ Error responses keep the legacy top-level `error` string and also include a stru
   - body: `{ "version": "vN-....json" }`
 
 Admin-only endpoints:
+- `POST /api/profiles/save` (owner API key is required for persistent creation; public preview and downloads remain available)
 - `GET /api/profiles`
 - `GET /api/profiles/:slug`
 - `/api/profiles/:slug/update`
@@ -132,7 +133,7 @@ Mutation idempotency:
 - Send `Idempotency-Key: <client-generated-key>` for safe retries.
 - Same key + same route/slug/body returns the cached response.
 - Same key + different body returns `409`.
-- Records are retained for 24 hours.
+- Keys are atomically reserved before mutation. Pending or uncertain requests fail closed with 409 and require operator reconciliation; completed keys replay the recorded outcome. Do not delete uncertain records or automatically retry with a different key. Legacy snapshots lacking corpus and analyses cannot be restored as complete revisions. New revisions are immutable on Blob and atomically replaced on local storage.
 
 ## Node utilities
 
@@ -167,3 +168,10 @@ Lighthouse CI pipeline is included at [lighthouse.yml](./.github/workflows/light
 - runs on PR/push/manual dispatch
 - audits `http://127.0.0.1:3000/` using [lighthouserc.json](./lighthouserc.json)
 - uploads artifacts and publishes temporary public dashboard links in the workflow summary
+
+### Reviewed preview and revision migration
+Generate returns a short-lived signed preview when the owner key is configured. The UI submits that exact artifact and its corpus with a stable idempotency key. Direct authenticated API creation remains supported. Local updated profiles use a canonical atomic revision.json; the CLI now delegates to the same storage implementation, including Blob. Old loose files are retained for migration, not authoritative after revision publication. Keep uncertain pending keys, orphan staged revisions and stale local locks until an operator has reconciled their outcome. Never remove a live writer's lock.
+
+## Engineering readiness
+
+See [engineering readiness](docs/engineering-readiness.md) and [agent instructions](AGENTS.md). The PR quality job includes boundary typing, architecture, regression, targeted mutation, audit, browser and bounded formal checks. Formatting is advisory during migration. Repository rulesets must be configured separately by the owner.

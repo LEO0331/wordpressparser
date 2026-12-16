@@ -29,11 +29,16 @@ function encodeDosDate(date) {
   };
 }
 
-export function buildZipBuffer(files) {
+export function buildZipBuffer(files, now = new Date("1980-01-01T00:00:00Z")) {
+  if (!Array.isArray(files) || files.length > 65535) throw new Error("ZIP entry limit exceeded.");
+  const names = new Set();
+  for (const file of files) {
+    if (typeof file.name !== "string" || !/^[a-zA-Z0-9_-]+\.md$/.test(file.name) || names.has(file.name.toLowerCase()) || typeof file.content !== "string") throw new Error("Invalid or duplicate ZIP entry.");
+    names.add(file.name.toLowerCase());
+  }
   const localChunks = [];
   const centralChunks = [];
   let offset = 0;
-  const now = new Date();
   const { time: dosTime, date: dosDate } = encodeDosDate(now);
 
   for (const file of files) {

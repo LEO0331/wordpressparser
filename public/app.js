@@ -1,5 +1,8 @@
 const state = {
   sourceMode: "json",
+  busy: false,
+  preview: null,
+  saveKey: null,
   items: [],
   parsedRawSource: null,
   xmlZipBlob: null,
@@ -56,6 +59,8 @@ function setStatus(message, options = {}) {
 }
 
 function switchSource(mode) {
+  if (state.busy) return;
+  if (state.sourceMode !== mode) resetSource();
   state.sourceMode = mode;
   const isJson = mode === "json";
   const isUrl = mode === "url";
@@ -83,10 +88,10 @@ function switchOutputTab(tab) {
   }
 }
 
-async function postJson(url, body) {
+async function postJson(url, body, headers = {}) {
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(body)
   });
   if (!res.ok) {
@@ -210,7 +215,16 @@ async function convertFromXml() {
   return { blob, metadata, filename: file.name };
 }
 
+function resetSource() {
+  state.items = []; state.parsedRawSource = null; state.skillMarkdown = ""; state.wikiMarkdown = ""; state.preview = null; state.saveKey = null;
+  resetXmlConversionState();
+  el.generateBtn.disabled = true; el.saveBtn.disabled = true;
+  el.downloadSkillBtn.disabled = true; el.downloadWikiBtn.disabled = true;
+  switchOutputTab("skill");
+}
+
 async function handleParse() {
+  resetSource();
   try {
     if (state.sourceMode === "xml") {
       resetXmlConversionState();
@@ -257,6 +271,7 @@ async function handleParse() {
 async function handleGenerate() {
   try {
     if (!state.items.length) throw new Error("Parse data first.");
+    state.preview = null; state.saveKey = null; el.saveBtn.disabled = true;
     setStatus("Generating artifacts...", { isLoading: true });
     const mode = el.outputMode.value;
     const slug = el.profileSlug.value.trim() || "author-profile";
@@ -266,6 +281,7 @@ async function handleGenerate() {
       options: {
         language: el.languageMode.value,
         mode: el.generationMode.value,
+        sourceTypes: [state.sourceMode === "json" ? "wordpress_json" : "web_url_" + (el.platformMode?.value || "auto")],
         slug,
         name
       },
@@ -273,13 +289,16 @@ async function handleGenerate() {
       name
     });
 
+    const { preview, ...artifacts } = response;
+    state.preview = preview ? { preview, artifacts } : null;
+    state.saveKey = crypto.randomUUID();
     state.skillMarkdown = response.skillMarkdown || "";
     state.wikiMarkdown = mode === "both" ? response.wikiMarkdown || "" : "";
     switchOutputTab("skill");
 
     el.downloadSkillBtn.disabled = !state.skillMarkdown;
     el.downloadWikiBtn.disabled = !(mode === "both" && state.wikiMarkdown);
-    el.saveBtn.disabled = !state.skillMarkdown;
+    el.saveBtn.disabled = !state.skillMarkdown || !state.preview;
 
     const engine = response.metadata?.aiUsed ? "AI model" : "parser mode";
     setStatus(`Generation done using ${engine}. Effective mode: ${response.metadata?.modeUsed || "parser"}.`);
@@ -290,9 +309,11 @@ async function handleGenerate() {
 
 async function handleSave() {
   try {
-    if (!state.items.length || !state.skillMarkdown) {
+    if (!state.items.length || !state.skillMarkdown || !state.preview) {
       throw new Error("Generate artifacts before saving.");
     }
+    const adminKey = document.getElementById("adminKey").value.trim();
+    if (!adminKey) throw new Error("Enter the owner API key to save a profile.");
     setStatus("Saving profile...", { isLoading: true });
     const slug = el.profileSlug.value.trim() || "author-profile";
     const name = el.profileName.value.trim() || "Author";
@@ -302,6 +323,7 @@ async function handleSave() {
       name,
       items: state.items,
       rawSource: state.parsedRawSource,
+      ...state.preview,
       options: {
         language: el.languageMode.value,
         mode: el.generationMode.value,
@@ -315,8 +337,9 @@ async function handleSave() {
                 : "web_url_auto"
         ]
       }
-    });
+    }, { "x-admin-key": adminKey, "Idempotency-Key": state.saveKey });
 
+    document.getElementById("adminKey").value = "";
     setStatus(`Saved profile '${response.storage?.slug}' to ${response.storage?.profileDir}.`);
   } catch (error) {
     setStatus(error.message, { isError: true });
@@ -326,9 +349,15 @@ async function handleSave() {
 el.sourceJsonBtn.addEventListener("click", () => switchSource("json"));
 el.sourceUrlBtn.addEventListener("click", () => switchSource("url"));
 el.sourceXmlBtn.addEventListener("click", () => switchSource("xml"));
-el.parseBtn.addEventListener("click", handleParse);
-el.generateBtn.addEventListener("click", handleGenerate);
-el.saveBtn.addEventListener("click", handleSave);
+async function exclusive(operation) {
+  if (state.busy) return;
+  state.busy = true;
+  el.parseBtn.disabled = true;
+  try { await operation(); } finally { state.busy = false; el.parseBtn.disabled = false; }
+}
+el.parseBtn.addEventListener("click", () => exclusive(handleParse));
+el.generateBtn.addEventListener("click", () => exclusive(handleGenerate));
+el.saveBtn.addEventListener("click", () => exclusive(handleSave));
 el.tabSkill.addEventListener("click", () => switchOutputTab("skill"));
 el.tabWiki.addEventListener("click", () => switchOutputTab("wiki"));
 el.downloadSkillBtn.addEventListener("click", () => {
