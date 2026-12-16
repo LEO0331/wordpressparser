@@ -239,7 +239,7 @@ export function parseWordPressXml(xmlText) {
     if (/<!DOCTYPE|<!ENTITY/i.test(source) || XMLValidator.validate(source) !== true) throw new Error("Invalid XML");
     parsed = new XMLParser(XML_OPTIONS).parse(source);
   } catch {
-    throw createCodedError("The uploaded file is not valid WordPress XML.", "invalid_xml");
+    throw createCodedError("The uploaded file is not a valid WordPress WXR XML export.", "invalid_xml");
   }
 
   if (!parsed?.rss?.channel) {

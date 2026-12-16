@@ -166,9 +166,25 @@ function hashValue(value) {
   return crypto.createHash("sha256").update(stableStringify(value)).digest("hex");
 }
 
+function signPreview({ artifacts, items }) {
+  const expires = Date.now() + 30 * 60 * 1000;
+  const signature = crypto.createHmac("sha256", ADMIN_API_KEY)
+    .update("wp-preview-v1:" + hashValue({ artifacts, items, expires })).digest("hex");
+  return { expires, signature };
+}
+
+function validPreview(preview, artifacts, items) {
+  if (!ADMIN_API_KEY || !preview || !Number.isSafeInteger(preview.expires) ||
+      preview.expires < Date.now() || !/^[a-f0-9]{64}$/.test(preview.signature || "")) return false;
+  const expected = crypto.createHmac("sha256", ADMIN_API_KEY)
+    .update("wp-preview-v1:" + hashValue({ artifacts, items, expires: preview.expires })).digest();
+  return crypto.timingSafeEqual(expected, Buffer.from(preview.signature, "hex"));
+}
+
 function readIdempotencyKey(req) {
   const value = String(req.get?.("idempotency-key") || "").trim();
-  return value.length >= 8 && value.length <= 200 ? value : "";
+  if (value && (value.length < 8 || value.length > 200)) throw Object.assign(new Error("Invalid Idempotency-Key length."), { code: "invalid_idempotency_key" });
+  return value;
 }
 
 function idempotencyRecordKey({ route, slug, key }) {
@@ -239,7 +255,7 @@ function withIdempotency({ route, getSlug }, handler) {
       });
       return res.status(status).json(response);
     } catch (error) {
-      if (error.code === "request_too_deep") {
+      if (error.code === "request_too_deep" || error.code === "invalid_idempotency_key") {
         return sendApiError(res, { status: 400, code: error.code, message: error.message });
       }
       return sendSafeError(res, {
@@ -459,14 +475,17 @@ app.post(
       }
 
       if (!validateGeneration(res, items, options)) return;
-
-      if (!(await allowPaidGeneration(options, res))) return;
-      const artifacts = await buildProfileArtifacts({
-        slug,
-        name,
-        items,
-        options
-      });
+      let artifacts;
+      if (req.body?.preview || req.body?.artifacts) {
+        artifacts = req.body.artifacts;
+        if (!artifacts || artifacts.meta?.slug !== slug || artifacts.meta?.name !== name ||
+            !validPreview(req.body.preview, artifacts, items)) return sendApiError(res, {
+          status: 400, code: "invalid_preview", message: "Preview changed or expired. Generate again before saving."
+        });
+      } else {
+        if (!(await allowPaidGeneration(options, res))) return;
+        artifacts = await buildProfileArtifacts({ slug, name, items, options });
+      }
 
       const saveResult = await saveProfile({
         slug,
@@ -694,8 +713,10 @@ app.post("/api/generate", async (req, res) => {
     }
     if (!validateGeneration(res, items, options)) return;
     if (!(await allowPaidGeneration(options, res))) return;
-    const artifacts = await generateArtifacts(items, options);
-    res.json(artifacts);
+    const artifacts = await generateArtifacts(items, { ...options, slug: toSlug(options.slug || "author-profile") });
+    const preview = ADMIN_API_KEY ? signPreview({ artifacts, items }) : null;
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ...artifacts, preview });
   } catch (error) {
     sendSafeError(res, {
       status: 500,

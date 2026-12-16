@@ -4,7 +4,7 @@ import path from "node:path";
 import { del, get, list, put } from "@vercel/blob";
 import { buildSkillMarkdown } from "./skill_template.js";
 
-const PROFILE_ROOT = path.resolve(process.cwd(), "profiles");
+const PROFILE_ROOT = path.resolve(process.env.PROFILE_ROOT || path.join(process.cwd(), "profiles"));
 const defaultBlobDeps = {
   putImpl: put,
   getImpl: get,
@@ -110,11 +110,15 @@ export function isBlobNotFoundError(error) {
 }
 
 export async function listBlobPrefix(prefix, listImpl = blobDeps.listImpl) {
-  const result = await listImpl({
-    prefix,
-    token: blobToken()
-  });
-  return result.blobs ?? [];
+  const blobs = [];
+  let cursor;
+  do {
+    const result = await listImpl({ prefix, token: blobToken(), ...(cursor && { cursor }) });
+    blobs.push(...(result.blobs ?? []));
+    if (result.hasMore && (!result.cursor || result.cursor === cursor)) throw new Error("Blob pagination stalled.");
+    cursor = result.hasMore ? result.cursor : undefined;
+  } while (cursor);
+  return blobs;
 }
 
 function idempotencyPath(recordKey) {
@@ -272,7 +276,7 @@ async function saveBlob(slug, payload, existing) {
     if (published && published.etag !== existing?.etag) {
       // Do not delete a candidate after an uncertain commit: a later writer may already reference it.
       if (!existing) {
-        await deleteStagedBlobs(prefix, artifacts);
+        if (error.name === "BlobAlreadyExistsError" || error.message === "Blob already exists") await deleteStagedBlobs(prefix, artifacts);
         throw profileConflict(slug);
       }
       throw revisionConflict();

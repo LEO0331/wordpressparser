@@ -1,6 +1,8 @@
 const state = {
   sourceMode: "json",
   busy: false,
+  preview: null,
+  saveKey: null,
   items: [],
   parsedRawSource: null,
   xmlZipBlob: null,
@@ -214,7 +216,7 @@ async function convertFromXml() {
 }
 
 function resetSource() {
-  state.items = []; state.parsedRawSource = null; state.skillMarkdown = ""; state.wikiMarkdown = "";
+  state.items = []; state.parsedRawSource = null; state.skillMarkdown = ""; state.wikiMarkdown = ""; state.preview = null; state.saveKey = null;
   resetXmlConversionState();
   el.generateBtn.disabled = true; el.saveBtn.disabled = true;
   el.downloadSkillBtn.disabled = true; el.downloadWikiBtn.disabled = true;
@@ -269,6 +271,7 @@ async function handleParse() {
 async function handleGenerate() {
   try {
     if (!state.items.length) throw new Error("Parse data first.");
+    state.preview = null; state.saveKey = null; el.saveBtn.disabled = true;
     setStatus("Generating artifacts...", { isLoading: true });
     const mode = el.outputMode.value;
     const slug = el.profileSlug.value.trim() || "author-profile";
@@ -278,6 +281,7 @@ async function handleGenerate() {
       options: {
         language: el.languageMode.value,
         mode: el.generationMode.value,
+        sourceTypes: [state.sourceMode === "json" ? "wordpress_json" : "web_url_" + (el.platformMode?.value || "auto")],
         slug,
         name
       },
@@ -285,13 +289,16 @@ async function handleGenerate() {
       name
     });
 
+    const { preview, ...artifacts } = response;
+    state.preview = preview ? { preview, artifacts } : null;
+    state.saveKey = crypto.randomUUID();
     state.skillMarkdown = response.skillMarkdown || "";
     state.wikiMarkdown = mode === "both" ? response.wikiMarkdown || "" : "";
     switchOutputTab("skill");
 
     el.downloadSkillBtn.disabled = !state.skillMarkdown;
     el.downloadWikiBtn.disabled = !(mode === "both" && state.wikiMarkdown);
-    el.saveBtn.disabled = !state.skillMarkdown;
+    el.saveBtn.disabled = !state.skillMarkdown || !state.preview;
 
     const engine = response.metadata?.aiUsed ? "AI model" : "parser mode";
     setStatus(`Generation done using ${engine}. Effective mode: ${response.metadata?.modeUsed || "parser"}.`);
@@ -302,7 +309,7 @@ async function handleGenerate() {
 
 async function handleSave() {
   try {
-    if (!state.items.length || !state.skillMarkdown) {
+    if (!state.items.length || !state.skillMarkdown || !state.preview) {
       throw new Error("Generate artifacts before saving.");
     }
     const adminKey = document.getElementById("adminKey").value.trim();
@@ -316,6 +323,7 @@ async function handleSave() {
       name,
       items: state.items,
       rawSource: state.parsedRawSource,
+      ...state.preview,
       options: {
         language: el.languageMode.value,
         mode: el.generationMode.value,
@@ -329,7 +337,7 @@ async function handleSave() {
                 : "web_url_auto"
         ]
       }
-    }, { "x-admin-key": adminKey });
+    }, { "x-admin-key": adminKey, "Idempotency-Key": state.saveKey });
 
     document.getElementById("adminKey").value = "";
     setStatus(`Saved profile '${response.storage?.slug}' to ${response.storage?.profileDir}.`);
