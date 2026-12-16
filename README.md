@@ -171,3 +171,7 @@ Lighthouse CI pipeline is included at [lighthouse.yml](./.github/workflows/light
 
 ### Reviewed preview and revision migration
 Generate returns a short-lived signed preview when the owner key is configured. The UI submits that exact artifact and its corpus with a stable idempotency key. Direct authenticated API creation remains supported. Local updated profiles use a canonical atomic revision.json; the CLI now delegates to the same storage implementation, including Blob. Old loose files are retained for migration, not authoritative after revision publication. Keep uncertain pending keys, orphan staged revisions and stale local locks until an operator has reconciled their outcome. Never remove a live writer's lock.
+
+## Engineering readiness
+
+See [engineering readiness](docs/engineering-readiness.md) and [agent instructions](AGENTS.md). The PR quality job includes boundary typing, architecture, regression, targeted mutation, audit, browser and bounded formal checks. Formatting is advisory during migration. Repository rulesets must be configured separately by the owner.

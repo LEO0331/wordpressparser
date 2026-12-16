@@ -27,7 +27,15 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      - run: npm run check:types
+      - run: npm run check:unused
+      - run: npm run check:architecture
+      - run: npm run codemod:http
+      - name: Formatting baseline (advisory until existing source is normalized)
+        run: npm run format:check
+        continue-on-error: true
       - run: npm run test:coverage
+      - run: npm run test:mutation
       - run: npm audit --audit-level=high
       - run: npx --no-install playwright install --with-deps chromium
       - run: npm run test:e2e
@@ -52,11 +60,14 @@ jobs:
           path: output/playwright
           if-no-files-found: ignore
           retention-days: 7
+  formal:
+    uses: ./.github/workflows/formal.yml
   required-quality:
-    needs: [verify]
+    needs: [verify, formal]
     if: always()
     runs-on: ubuntu-24.04
     steps:
       - env:
           RESULT: ${{ needs.verify.result }}
-        run: test "$RESULT" = success
+          FORMAL: ${{ needs.formal.result }}
+        run: test "$RESULT" = success && test "$FORMAL" = success

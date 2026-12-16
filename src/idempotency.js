@@ -9,10 +9,11 @@ function stableStringify(value, depth = 0) {
     throw Object.assign(new Error("Request JSON is too deeply nested."), { code: "request_too_deep" });
   }
   if (Array.isArray(value)) {
-    return `[${value.map((item) => stableStringify(item, depth + 1)).join(",")}]`;
+    return `[${value.map((item) => stableStringify(item ?? null, depth + 1)).join(",")}]`;
   }
   if (value && typeof value === "object") {
     return `{${Object.keys(value)
+      .filter((key) => value[key] !== undefined)
       .sort()
       .map((key) => `${JSON.stringify(key)}:${stableStringify(value[key], depth + 1)}`)
       .join(",")}}`;

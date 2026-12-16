@@ -18,9 +18,16 @@
     "test": "node --test test/*.test.js",
     "test:coverage": "node --experimental-test-coverage --test test/*.test.js",
     "test:integration": "node --test test/server_routes.test.js test/profile_store.test.js test/profile_store_helpers.test.js test/mcp_server_runtime.test.js",
-    "verify": "npm run check && npm test",
+    "verify": "npm run check && npm run check:types && npm run check:architecture && npm test",
     "test:properties": "node --test test/properties.test.js",
-    "test:evals": "node --test test/ai_evals.test.js"
+    "test:evals": "node --test test/ai_evals.test.js",
+    "check:types": "tsc -p tsconfig.json",
+    "check:architecture": "node scripts/check-architecture.mjs",
+    "check:unused": "tsc -p tsconfig.json --noUnusedLocals --noUnusedParameters",
+    "format": "prettier --write src mcp public scripts test e2e server.js",
+    "format:check": "prettier --check src mcp public scripts test e2e server.js",
+    "test:mutation": "node scripts/mutation-smoke.mjs",
+    "codemod:http": "node scripts/codemod-http.mjs"
   },
   "engines": {
     "node": ">=18.0.0"
@@ -31,6 +38,8 @@
     "fast-xml-parser": "^5.12.1"
   },
   "devDependencies": {
-    "@playwright/test": "^1.53.0"
+    "@playwright/test": "^1.53.0",
+    "typescript": "6.0.3",
+    "prettier": "3.6.2"
   }
 }
