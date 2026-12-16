@@ -119,6 +119,7 @@ Error responses keep the legacy top-level `error` string and also include a stru
   - body: `{ "version": "vN-....json" }`
 
 Admin-only endpoints:
+- `POST /api/profiles/save` (owner API key is required for persistent creation; public preview and downloads remain available)
 - `GET /api/profiles`
 - `GET /api/profiles/:slug`
 - `/api/profiles/:slug/update`

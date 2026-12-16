@@ -61,6 +61,7 @@ test("actual user flow: parse JSON -> generate -> switch output -> save profile"
   const slug = `e2e-${Date.now()}`;
   await page.goto("/");
 
+  await page.fill("#adminKey", "synthetic-ci-admin-key");
   await page.fill("#profileSlug", slug);
   await page.fill("#profileName", "E2E User");
   await page.selectOption("#outputMode", "both");

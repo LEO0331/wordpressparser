@@ -8,13 +8,19 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "mcp:wp": "node mcp/server.js",
-    "check": "node --check server.js",
+    "check": "node scripts/check-source.mjs",
     "test:smoke": "node scripts/api-smoke.mjs",
     "profile:list": "node node_tools/version_manager.js list",
     "profile:backup": "node node_tools/version_manager.js backup",
     "profile:rollback": "node node_tools/version_manager.js rollback",
     "profile:assemble": "node node_tools/skill_writer.js",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test": "node --test test/*.test.js",
+    "test:coverage": "node --experimental-test-coverage --test test/*.test.js",
+    "test:integration": "node --test test/server_routes.test.js test/profile_store.test.js test/profile_store_helpers.test.js test/mcp_server_runtime.test.js",
+    "verify": "npm run check && npm test",
+    "test:properties": "node --test test/properties.test.js",
+    "test:evals": "node --test test/ai_evals.test.js"
   },
   "engines": {
     "node": ">=18.0.0"

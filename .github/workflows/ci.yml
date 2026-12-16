@@ -1,55 +1,62 @@
 name: CI
-
 on:
   pull_request:
   push:
-    branches:
-      - main
-
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wp-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   verify:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADMIN_API_KEY: synthetic-ci-admin-key
+      OPENAI_API_KEY: ""
+      BLOB_READ_WRITE_TOKEN: ""
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          node-version: 20
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
           cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Static check
-        run: npm run check
-
-      - name: Start server
+      - run: npm ci
+      - run: npm run check
+      - run: npm run test:coverage
+      - run: npm audit --audit-level=high
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - name: API smoke test
         run: |
           node server.js > server.log 2>&1 &
-          echo $! > server.pid
-
-      - name: Wait for health
-        run: |
-          for i in {1..20}; do
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for i in {1..30}; do
             if curl -fsS http://127.0.0.1:3000/api/health >/dev/null; then
+              npm run test:smoke
               exit 0
             fi
             sleep 1
           done
-          echo "Server did not become healthy in time"
-          cat server.log || true
+          cat server.log
           exit 1
-
-      - name: API smoke test
-        run: npm run test:smoke
-
-      - name: Stop server
-        if: always()
-        run: |
-          if [ -f server.pid ]; then
-            kill $(cat server.pid) || true
-          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: synthetic-playwright
+          path: output/playwright
+          if-no-files-found: ignore
+          retention-days: 7
+  required-quality:
+    needs: [verify]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          RESULT: ${{ needs.verify.result }}
+        run: test "$RESULT" = success

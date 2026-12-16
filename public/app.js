@@ -83,10 +83,10 @@ function switchOutputTab(tab) {
   }
 }
 
-async function postJson(url, body) {
+async function postJson(url, body, headers = {}) {
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(body)
   });
   if (!res.ok) {
@@ -293,6 +293,8 @@ async function handleSave() {
     if (!state.items.length || !state.skillMarkdown) {
       throw new Error("Generate artifacts before saving.");
     }
+    const adminKey = document.getElementById("adminKey").value.trim();
+    if (!adminKey) throw new Error("Enter the owner API key to save a profile.");
     setStatus("Saving profile...", { isLoading: true });
     const slug = el.profileSlug.value.trim() || "author-profile";
     const name = el.profileName.value.trim() || "Author";
@@ -315,8 +317,9 @@ async function handleSave() {
                 : "web_url_auto"
         ]
       }
-    });
+    }, { "x-admin-key": adminKey });
 
+    document.getElementById("adminKey").value = "";
     setStatus(`Saved profile '${response.storage?.slug}' to ${response.storage?.profileDir}.`);
   } catch (error) {
     setStatus(error.message, { isError: true });

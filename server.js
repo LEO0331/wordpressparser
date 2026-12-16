@@ -109,9 +109,9 @@ function sendApiError(res, {
 }
 
 export function readAdminKey(req) {
-  const headerValue = String(req.get("x-admin-key") || "").trim();
+  const headerValue = String(req.get?.("x-admin-key") || "").trim();
   if (headerValue) return headerValue;
-  const authHeader = String(req.get("authorization") || "");
+  const authHeader = String(req.get?.("authorization") || "");
   const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
   return bearerMatch ? bearerMatch[1].trim() : "";
 }
@@ -421,6 +421,7 @@ app.post("/api/build", async (req, res) => {
 
 app.post(
   "/api/profiles/save",
+  requireAdminForMutation,
   withIdempotency({ route: "profiles-save", getSlug: (req) => req.body?.slug }, async (req, res) => {
     try {
       const slug = toSlug(req.body?.slug);

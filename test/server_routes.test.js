@@ -19,6 +19,11 @@ function getRouteHandlers(appInstance, method, path) {
 }
 
 async function invokeRoute(appInstance, method, path, req, res) {
+  // Existing save scenarios exercise an authorized owner; explicit denial tests opt out.
+  if (path === "/api/profiles/save" && !req.unauthenticated) {
+    const originalGet = req.get;
+    req.get = (name) => name.toLowerCase() === "x-admin-key" ? "secret-key" : originalGet?.(name) || "";
+  }
   const handlers = getRouteHandlers(appInstance, method, path);
   let idx = 0;
   async function next() {
@@ -782,4 +787,12 @@ test("admin protected update/correct/rollback works with key", async () => {
   assert.equal(rollbackRes.body.restored, true);
 
   await fs.rm(testProfileDir, { recursive: true, force: true });
+});
+
+
+test("persistent profile creation requires owner authorization", async () => {
+  const res = createRes();
+  await invokeRoute(app, "post", "/api/profiles/save", { unauthenticated: true, get: reqGet(), body: {} }, res);
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.headers["cache-control"], "no-store");
 });
